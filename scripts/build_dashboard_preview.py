@@ -1,6 +1,7 @@
 """Capture a standalone demo from a local FastAPI session in template mode."""
 
 import argparse
+from base64 import b64encode
 import json
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -51,16 +52,22 @@ def capture_preview(base_url, destination):
             for question in QUESTIONS:
                 capture("/chat", {"pid": pid, "date": day, "question": question})
 
+    destination.write_text(render_preview(samples), encoding="utf-8")
+    print(f"Recorded {len(samples)} API responses for {len(people)} participants.")
+
+
+def render_preview(samples):
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     css = (STATIC / "wellness.css").read_text(encoding="utf-8")
     html = html.replace('<link rel="stylesheet" href="/assets/wellness.css">', f"<style>{css}</style>")
+    mark = b64encode((STATIC / "healthmate-mark.png").read_bytes()).decode("ascii")
+    html = html.replace('src="/assets/healthmate-mark.png"', f'src="data:image/png;base64,{mark}"')
     data = json.dumps(samples, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
     for filename in ("locale.js", "wellness.js"):
         script = (STATIC / filename).read_text(encoding="utf-8")
         before = f"<script>window.HEALTHMATE_RECORDED={data};</script>\n" if filename == "locale.js" else ""
         html = html.replace(f'<script src="/assets/{filename}"></script>', before + f"<script>{script}</script>")
-    destination.write_text(html, encoding="utf-8")
-    print(f"Recorded {len(samples)} API responses for {len(people)} participants.")
+    return html
 
 
 if __name__ == "__main__":
