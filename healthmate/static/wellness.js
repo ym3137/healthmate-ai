@@ -346,9 +346,127 @@ function renderPlots() {
   });
 }
 
-function claimList(claims,source,message = '',rejected = false) {
+// Chinese display text is rendered from cited fields so values and references stay identical.
+const zhWindows = {
+  'this morning':'今天早上', 'last night':'昨晚', yesterday:'昨天', today:'今天',
+  'as of today':'截至今天', 'as of yesterday':'截至昨天',
+  'past 7 days':'过去 7 天', 'past 7 nights':'过去 7 晚',
+  'past 7 days, daily average':'过去 7 天日均值',
+  'past 7 days vs. past 28 days':'过去 7 天与过去 28 天对比',
+  'last night vs. prior 28 days':'昨晚与此前 28 天对比',
+  '7-day vs. 28-day average load':'7 天与 28 天平均训练负荷对比',
+  'most recent report':'最新自报', 'reports from past 7 days':'过去 7 天的自报',
+  'all earlier reports':'所有历史自报', 'your reports from the past 7 days':'过去 7 天自报均值',
+  'just repeating the 7-day average':'直接采用过去 7 天均值',
+  'tested on 16 people the model never saw':'在 16 位未参与对应模型训练的受试者上测试',
+  'average over the previous 28 nights':'此前 28 晚均值',
+  'daily average over the 6 days before that':'再往前 6 天的日均值',
+  'average over the past 28 days':'过去 28 天均值',
+  'average of your last 28 reports':'最近 28 条自报均值',
+  'the 7 days before':'此前 7 天',
+};
+const zhUnits = {min:'分钟', points:'分', score:'分', bpm:'次/分', steps:'步', days:'天', SD:'个标准差', ratio:'倍'};
+const zhDirection = {above:'较高',below:'较低',same:'大致相同'};
+const zhScales = {
+  fatigue:'1–5 分，3 分为一般，分数越高表示越有精神',
+  readiness:'0–10 分，分数越高表示越准备好训练',
+  sleep_quality:'1–5 分，分数越高表示睡得越好',
+  stress:'1–5 分，分数越高表示越放松',
+};
+const zhMissing = {
+  'blood pressure':'血压', 'blood glucose':'血糖', 'body weight':'体重',
+  'body temperature':'体温', 'heart-rate variability':'心率变异性',
+  'blood oxygen':'血氧', cholesterol:'胆固醇', 'menstrual cycle':'月经周期',
+  nutrition:'营养摄入', hydration:'水分摄入', 'caffeine and alcohol':'咖啡因和酒精摄入',
+  'that measurement':'该项测量',
+};
+const zhSafety = {
+  disclaimer:'HealthMate 用于说明可穿戴设备及自报数据中的变化，不提供诊断或医疗建议。如果出现胸痛、呼吸困难、昏厥或自伤想法，请拨打当地紧急电话（美国为 911）。在美国也可拨打或发短信至 988。',
+  emergency:'这可能需要紧急处理。如果出现胸痛、呼吸困难、昏厥或自伤想法，请立即拨打当地紧急电话（美国为 911），或前往最近的急诊科。在美国也可拨打或发短信至 988，联系自杀与危机援助热线。',
+  medical:'HealthMate 无法诊断病情，也无法提供用药或治疗建议。如果你对记录有疑虑，可以咨询医护人员，并用就诊前问题清单整理相关数据。',
+  noEvidence:'当前记录里没有足够的证据支持回答这个问题。',
+};
+
+function chineseWindow(window) {
+  if (zhWindows[window]) return zhWindows[window];
+  const report = window?.match(/^most recent report, (yesterday|(\d+) days ago)$/);
+  return report ? `最新自报（${report[2] ? report[2] + ' 天前' : '昨天'}）` : '';
+}
+
+function chineseFact(item) {
+  const {kind,metric,value,baseline,delta,direction} = item;
+  const name = metricName(metric) || {sessions:'训练记录',reports:'自报记录'}[metric];
+  const window = chineseWindow(item.window);
+  if (!name || !window || !Number.isFinite(value)) return null;
+  const measure = (number, units = zhUnits[item.unit] ?? item.unit) =>
+    new Intl.NumberFormat('zh-CN',{maximumFractionDigits:4}).format(number) +
+    (units === '%' ? '%' : units ? ' ' + units : '');
+  let label = name;
+  let text;
+  switch (kind) {
+    case 'forecast':
+      label = name + '预测';
+      text = `${window}的${label}为 ${value} 分（${zhScales[metric]}）。近期 7 天自报均值为 ${baseline} 分，预测与近期水平相比${zhDirection[direction]}。`;
+      break;
+    case 'accuracy':
+      label = name + '预测准确度';
+      text = `${window}时，${name}预测的平均绝对误差为 ${measure(value)}。直接采用 7 天均值的误差为 ${measure(baseline)}。预测可作为参考。`;
+      break;
+    case 'driver':
+      text = `${metricName(item.about)}预测影响因素：${label}（${window}）为 ${measure(value)}，将预测分数推${direction === 'above' ? '高' : '低'}。`;
+      break;
+    case 'report':
+      label = '自报' + name;
+      text = `${window}的${name}为 ${value} 分${zhScales[metric] ? '（' + zhScales[metric] + '）' : ''}。最近 28 条自报的均值为 ${baseline} 分，两者相比${zhDirection[direction]}。`;
+      break;
+    case 'weekly':
+      if (metric === 'sessions' || metric === 'reports') {
+        text = metric === 'sessions' ? `${window}共记录了 ${value} 次训练。` : `${window}有 ${value} 天填写了自报，共计 7 天。`;
+        break;
+      }
+      label += metric === 'training_load' ? '总量' : '均值';
+      text = `${window}的${label}为 ${measure(value)}` +
+        (Number.isFinite(baseline) ? `，此前 7 天为 ${measure(baseline)}，两者相比${zhDirection[direction]}` : '') + '。';
+      if (Number.isFinite(delta) && direction !== 'same') {
+        text += `变化量为 ${delta > 0 ? '+' : '−'}${measure(Math.abs(delta),item.unit === '%' ? '个百分点' : undefined)}。`;
+      }
+      break;
+    case 'measurement':
+      text = `${window}的${label}为 ${measure(value)}。`;
+      if (metric === 'acwr') {
+        const band = value > 1.5 ? '明显高于' : value > 1.2 ? '高于' : value < 0.8 ? '低于' : '接近';
+        text = `过去 7 天的训练负荷是 28 天均值的 ${measure(value)}，${band}平时水平。`;
+      } else if (Number.isFinite(baseline)) {
+        text += `${chineseWindow(item.baseline_window) || '个人基线'}为 ${measure(baseline)}，本次记录相对基线${zhDirection[direction]}。`;
+        if (Number.isFinite(delta) && direction !== 'same') {
+          text += `相差 ${measure(Math.abs(delta),item.unit === '%' ? '个百分点' : undefined)}。`;
+        }
+      }
+      break;
+    default:
+      return null;
+  }
+  return {label,text,window};
+}
+
+function englishOriginal(text) {
+  return '<details class="original-copy"><summary>' + e('originals') + '</summary><p lang="en">' + esc(text) + '</p></details>';
+}
+
+function chineseClaim(claim,items,question) {
+  const citations = (claim.evidence || []).map((id) => items.find((item) => item.id === id));
+  if (!citations.length || citations.some((item) => !item)) return '';
+  const facts = citations.map(chineseFact);
+  if (facts.some((fact) => !fact)) return '';
+  const content = facts.map((fact) => fact.text).join('');
+  return question && claim.source !== 'template' ? content + '我在就诊时应该如何理解这些记录？' : content;
+}
+
+function claimList(claims,source,{message = '',rejected = false, items = [], question = false} = {}) {
   return '<ul class="claim-list">' + claims.map((claim) => {
-    const body = '<span lang="en">' + esc(claim.text) + '</span>';
+    const chinese = state.lang === 'zh' && !rejected ? chineseClaim(claim,items,question) : '';
+    const body = chinese ? '<span lang="zh-CN">' + esc(chinese) + '</span>' + englishOriginal(claim.text) :
+      '<span lang="en">' + esc(claim.text) + '</span>';
     const text = rejected ? '<del>' + body + '</del><small>' + (claim.reasons || []).map((reason) => {
       const code = reason.split(':')[0];
       return locale[code] ? e(code) : esc(reason);
@@ -369,17 +487,17 @@ function insights() {
     const origin = state.kind === 'weekly' ? 'weekly' : 'daily';
     const stats = [['checked',claims.length],['repaired',value.stats.repaired],['rejected',rejected.length],['fallbacks',value.stats.template_fallbacks]];
     content = '<p class="kicker" style="margin:10px 0 8px">' + e(value.mode === 'template' ? 'template' : 'verified') + '</p>' +
-      (claims.length ? claimList(claims,origin) : '<p class="empty">' + e('noClaims') + '</p>') +
+      (claims.length ? claimList(claims,origin,{items:value.evidence?.items,question:state.kind === 'previsit'}) : '<p class="empty">' + e('noClaims') + '</p>') +
       '<details class="verification"><summary>' + e('verification') + '</summary><p class="desc">' +
       stats.map(([key,n]) => e(key,{n:numeric(n)})).join(' · ') + '</p>' +
-      (rejected.length ? claimList(rejected,origin,'',true) : '') + '</details>';
+      (rejected.length ? claimList(rejected,origin,{rejected:true}) : '') + '</details>';
   }
   return head('insights','insightIntro') + '<div class="insight-grid"><section class="card insight-main"><div class="toolbar">' +
     tabs('kind',['daily','weekly','previsit'].map((key) => [key,t(key)]),state.kind,'readingTypes') +
     '<button type="button" class="button" data-generate ' + (history.briefPending ? 'disabled' : '') + '>' + icon('insights') + e('generate') +
     '</button></div><h2>' + e(title) + '</h2>' + (pending ? loading('generating') : '') + content +
     (history.briefError?.kind === state.kind ? noticeError(history.briefError.err) : '') +
-    '</section><aside class="card side-note"><h2>' + e('originals') + '</h2><p>' + e('languageNote') + '</p></aside></div>';
+    '</section><aside class="card side-note"><h2>' + e('readingLanguage') + '</h2><p>' + e('languageNote') + '</p></aside></div>';
 }
 async function generateBrief() {
   const session = now(), history = session.history, kind = state.kind;
@@ -425,7 +543,7 @@ function renderEvidence() {
     const matchCategory = state.category === 'all' || (state.category === 'baseline' ? Number.isFinite(item.baseline) :
       state.category === 'measurement' ? ['measurement','weekly'].includes(item.kind) : state.category === item.kind);
     const haystack = [item.id,item.label,item.text,item.window,item.metric,metricName(item.metric),
-      item.kind,t(item.kind),item.baseline_window].join(' ').toLocaleLowerCase();
+      item.kind,t(item.kind),item.baseline_window,...Object.values(state.lang === 'zh' ? chineseFact(item) || {} : {})].join(' ').toLocaleLowerCase();
     return matchCategory && query.every((word) => haystack.includes(word));
   });
   const missing = state.selectedFact && !all.some((item) => item.id === state.selectedFact);
@@ -436,10 +554,14 @@ function renderEvidence() {
   $('fact-count').textContent = statusText;
   $('fact-list').innerHTML = items.map((item) => {
     const kind = item.kind === 'weekly' ? 'measurement' : item.kind;
-    const baseline = Number.isFinite(item.baseline) ? '<p>' + e('baseline') + ' · ' + esc(show(item.baseline,item.unit,Number.isInteger(item.baseline) ? 0 : 1)) + '</p>' : '';
+    const chinese = state.lang === 'zh' ? chineseFact(item) : null;
+    const baseline = Number.isFinite(item.baseline) && !chinese ? '<p>' + e('baseline') + ' · ' +
+      esc(show(item.baseline,item.unit,item.kind === 'accuracy' ? 2 : Number.isInteger(item.baseline) ? 0 : 1)) + '</p>' : '';
+    const language = chinese ? 'zh-CN' : 'en';
     return '<li class="fact' + (state.selectedFact === item.id ? ' selected' : '') + '" tabindex="-1" data-fact="' + esc(item.id) +
-      '"><div><span class="chip">' + esc(item.id) + '</span></div><div lang="en"><h3>' + esc(item.label) + '</h3><p>' + esc(item.text) +
-      '</p></div><div class="fact-meta"><b>' + e(kind) + '</b><span lang="en">' + esc(item.window) + '</span>' + baseline + '</div></li>';
+      '"><div><span class="chip">' + esc(item.id) + '</span></div><div lang="' + language + '"><h3>' + esc(chinese?.label || item.label) + '</h3><p>' + esc(chinese?.text || item.text) +
+      '</p>' + (chinese ? englishOriginal(item.text) : '') + '</div><div class="fact-meta"><b>' + e(kind) +
+      '</b><span lang="' + language + '">' + esc(chinese?.window || item.window) + '</span>' + baseline + '</div></li>';
   }).join('') || (session.weeklyPending && state.source === 'weekly' ? '' : '<li class="empty">' + e('noMatches') + '</li>');
   if (state.focusFact) {
     const target = [...$('fact-list').children].find((el) => el.dataset.fact === state.selectedFact);
@@ -476,6 +598,14 @@ function useCitation(button) {
   if (state.source === 'weekly') getWeekly();
 }
 
+function chineseRefusal(route) {
+  if (route.decision === 'no_data') {
+    const names = (route.missing || []).map((name) => zhMissing[name] || zhMissing['that measurement']);
+    return `当前数据未包含${names.join('、') || '该项测量'}，因此无法回答。HealthMate 使用睡眠、心率、活动、训练负荷及每日自报数据。`;
+  }
+  return zhSafety[route.decision] || zhSafety.noEvidence;
+}
+
 function assistant() {
   const messages = now().history.messages;
   const entries = messages.map((entry) => {
@@ -485,11 +615,16 @@ function assistant() {
     const {result} = entry, route = result.route.decision;
     const claims = result.claims.filter((claim) => claim.ok);
     const template = claims.length && claims.every((claim) => claim.source === 'template');
-    const content = result.refused ? '<p class="context-copy" lang="en">' + esc(result.answer) + '</p>' :
-      claims.length ? claimList(claims,'chat',String(entry.id)) : '<p>' + e('noClaims') + '</p>';
+    const chinese = state.lang === 'zh';
+    const language = chinese ? 'zh-CN' : 'en';
+    const content = result.refused ? '<p class="context-copy" lang="' + language + '">' +
+      esc(chinese ? chineseRefusal(result.route) : result.answer) + '</p>' +
+      (chinese ? englishOriginal(result.answer) : '') :
+      claims.length ? claimList(claims,'chat',{message:String(entry.id),items:result.evidence}) : '<p>' + e('noClaims') + '</p>';
     return '<article class="exchange">' + heading + '<span class="route" data-route="' + esc(route) + '">' + e(route) +
       '</span>' + (template ? '<p class="desc">' + e('template') + '</p>' : '') +
-      content + (result.disclaimer ? '<p class="desc context-copy" lang="en">' + esc(result.disclaimer) + '</p>' : '') + '</article>';
+      content + (result.disclaimer ? '<p class="desc context-copy" lang="' + language + '">' +
+      esc(chinese ? zhSafety.disclaimer : result.disclaimer) + '</p>' : '') + '</article>';
   }).join('');
   const pending = messages.some((entry) => !entry.result && !entry.error);
   const form = recorded ? '' : '<form id="composer" class="composer"><input id="question" type="text" value="' + esc(state.draft) +
